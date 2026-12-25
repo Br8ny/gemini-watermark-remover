@@ -1,0 +1,895 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Watermark Remover · offline</title>
+<style>
+  :root {
+    --bg: #0d0f13;
+    --panel: #151821;
+    --panel-2: #1b1f2b;
+    --line: #262b38;
+    --text: #e8eaf0;
+    --muted: #9aa3b5;
+    --accent: #7aa2f7;
+    --danger: #f7768e;
+    --ok: #9ece6a;
+  }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  html, body { margin: 0; padding: 0; }
+  body {
+    background: var(--bg);
+    color: var(--text);
+    font: 14px/1.5 ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, Arial, sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+  .wrap { max-width: 1180px; margin: 0 auto; padding: 22px 18px 60px; }
+
+  header h1 { font-size: 20px; margin: 0 0 4px; letter-spacing: .2px; }
+  header p { margin: 0 0 18px; color: var(--muted); font-size: 13px; }
+
+  .drop {
+    border: 1.5px dashed var(--line);
+    border-radius: 14px;
+    padding: 24px 20px;
+    background: linear-gradient(180deg, var(--panel), #12151c);
+    transition: border-color .15s, background .15s;
+  }
+  .drop.drag { border-color: var(--accent); background: #17203a; }
+  .drop-main { display: flex; gap: 16px; align-items: center; justify-content: center; flex-wrap: wrap; }
+  .drop p { margin: 0; text-align: center; }
+  .drop .sub { display: block; color: var(--muted); font-size: 12.5px; margin-top: 2px; }
+  .drop.compact { padding: 10px 14px; }
+  .drop.compact .drop-main { justify-content: space-between; }
+  .drop.compact p { text-align: left; }
+  .drop.compact .sub { display: none; }
+
+  button {
+    font: inherit; color: var(--text); background: var(--panel-2);
+    border: 1px solid var(--line); border-radius: 9px;
+    padding: 8px 12px; cursor: pointer;
+  }
+  button:hover:not(:disabled) { border-color: #3a4256; background: #212736; }
+  button:disabled { opacity: .45; cursor: not-allowed; }
+  button.primary {
+    background: linear-gradient(180deg, #5b8def, #4169c9);
+    border-color: #4169c9; font-weight: 600;
+  }
+  button.primary:hover:not(:disabled) { filter: brightness(1.08); }
+
+  .app {
+    display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-top: 16px;
+  }
+  .panel {
+    background: var(--panel); border: 1px solid var(--line);
+    border-radius: 14px; overflow: hidden;
+  }
+  .panel-head {
+    display: flex; justify-content: space-between; align-items: center; gap: 10px;
+    padding: 10px 12px; border-bottom: 1px solid var(--line);
+    font-size: 13px; color: var(--muted);
+  }
+  .hint { font-size: 12px; color: #6f7890; }
+  .stage {
+    position: relative; height: clamp(300px, 58vh, 620px);
+    display: flex; align-items: center; justify-content: center;
+    background: #0b0d12; overflow: hidden;
+  }
+  canvas { display: block; border-radius: 8px; touch-action: none; cursor: crosshair; }
+
+  .controls {
+    grid-column: 1 / -1;
+    display: flex; flex-wrap: wrap; gap: 10px; align-items: center;
+    background: var(--panel); border: 1px solid var(--line);
+    border-radius: 14px; padding: 12px;
+  }
+  .seg { display: flex; gap: 3px; padding: 3px; background: var(--panel-2); border: 1px solid var(--line); border-radius: 9px; }
+  .seg button { border: 0; background: transparent; padding: 6px 10px; border-radius: 7px; }
+  .seg button.active { background: #2a3348; color: #fff; }
+  .brush-wrap { display: flex; align-items: center; gap: 8px; font-size: 12.5px; color: var(--muted); }
+  input[type="range"] { width: 130px; accent-color: var(--accent); }
+  .status { flex: 1 1 240px; font-size: 13px; color: var(--muted); min-height: 20px; }
+  .status[data-kind="ok"] { color: var(--ok); }
+  .status[data-kind="bad"] { color: var(--danger); }
+  input[type="progress"], progress { accent-color: var(--accent); }
+  progress { width: 100%; height: 14px; }
+  .progress-wrap { flex: 1 1 220px; }
+
+  .note {
+    margin-top: 18px; color: var(--muted); font-size: 13px;
+    display: grid; gap: 8px; max-width: 860px;
+  }
+  .note h2 { font-size: 14px; color: var(--text); margin: 6px 0 0; }
+  .note code { color: #c9d1e2; }
+  .note ul { margin: 0; padding-left: 18px; }
+
+  @media (max-width: 820px) {
+    .app { grid-template-columns: 1fr; }
+    .controls { grid-column: auto; }
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>Watermark remover</h1>
+    <p>Runs entirely in your browser — no uploads, no server, works with the internet off.</p>
+  </header>
+
+  <section id="drop" class="drop">
+    <input type="file" id="file" accept="image/*" hidden />
+    <div class="drop-main">
+      <p>
+        <strong>Drop an image here</strong>
+        <span class="sub">or paste from clipboard · Ctrl/Cmd + V</span>
+      </p>
+      <button id="browse" type="button">Choose image</button>
+    </div>
+  </section>
+
+  <section id="app" class="app" hidden>
+    <div class="panel">
+      <div class="panel-head">
+        <span>1 · Area to repair</span>
+        <span class="hint">drag a box or brush over the mark</span>
+      </div>
+      <div class="stage"><canvas id="editor"></canvas></div>
+    </div>
+
+    <div class="panel">
+      <div class="panel-head">
+        <span>2 · Result</span>
+        <span class="hint" id="resultHint">—</span>
+      </div>
+      <div class="stage"><canvas id="result"></canvas></div>
+    </div>
+
+    <div class="controls">
+      <div class="seg" id="modes">
+        <button type="button" data-mode="box" class="active">Box</button>
+        <button type="button" data-mode="paint">Brush</button>
+        <button type="button" data-mode="erase">Erase</button>
+      </div>
+
+      <label class="brush-wrap" id="brushWrap">
+        Size
+        <input type="range" id="brush" min="4" max="160" value="36" />
+      </label>
+
+      <button type="button" id="undo" disabled>Undo</button>
+      <button type="button" id="clear">Clear area</button>
+
+      <div class="progress-wrap" id="progressWrap" hidden>
+        <progress id="progress" value="0" max="100"></progress>
+      </div>
+
+      <button type="button" id="process" class="primary">Remove area</button>
+      <button type="button" id="download" disabled>Download PNG</button>
+
+      <div class="status" id="status" role="status" aria-live="polite">Load an image to begin.</div>
+    </div>
+  </section>
+
+  <div class="note">
+    <h2>What this does</h2>
+    <ul>
+      <li>You mark the area of the mark (a box or a brush), then it fills those pixels from the surrounding image and gives you a PNG.</li>
+      <li>It is a patch-free fill (diffusion), so it works best on simple backgrounds — sky, walls, bokeh, flat colour. On busy textures it may look soft.</li>
+      <li>Everything stays on your machine: the image never leaves the tab, and the page needs no network at all.</li>
+    </ul>
+
+    <h2>What it cannot do</h2>
+    <ul>
+      <li>Gemini's watermark is normally not a visible logo — it is an invisible signature (SynthID) embedded in the pixel data. No browser tool, offline or otherwise, strips that; it is designed to survive resizing and re-compression, and it is not a visible mark you can paint over.</li>
+      <li>If your image has a visible label or logo, this removes that visible part. It does not recover detail that was never there.</li>
+      <li>For a watermark in a corner, cropping is usually cleaner than filling.</li>
+    </ul>
+  </div>
+</div>
+
+<script>
+(function () {
+  'use strict';
+
+  var MAX_WORK = 1800;      // longest side of the working copy
+  var UNDO_LIMIT = 20;
+
+  var el = function (id) { return document.getElementById(id); };
+
+  var dom = {
+    drop: el('drop'),
+    file: el('file'),
+    browse: el('browse'),
+    app: el('app'),
+    editor: el('editor'),
+    result: el('result'),
+    modes: el('modes'),
+    brushWrap: el('brushWrap'),
+    brush: el('brush'),
+    undo: el('undo'),
+    clear: el('clear'),
+    process: el('process'),
+    download: el('download'),
+    status: el('status'),
+    progressWrap: el('progressWrap'),
+    progress: el('progress'),
+    resultHint: el('resultHint')
+  };
+
+  var state = {
+    bitmap: null,
+    srcW: 0,
+    srcH: 0,
+    workW: 0,
+    workH: 0,
+    workCanvas: null,
+    original: null,        // ImageData of the untouched working copy
+    mask: null,            // Uint8Array, 0 or 255
+    maskCanvas: document.createElement('canvas'),
+    resultCanvas: null,
+    undo: [],
+    mode: 'box',
+    brushRadius: 36,
+    drag: null,
+    last: null,
+    sel: null,
+    processing: false,
+    view: null,
+    baseName: 'image'
+  };
+
+  var maskRaf = 0;
+
+  function setStatus(msg, kind) {
+    dom.status.textContent = msg || '';
+    if (kind) dom.status.dataset.kind = kind;
+    else delete dom.status.dataset.kind;
+  }
+
+  function setBusy(busy) {
+    state.processing = busy;
+    dom.process.disabled = busy;
+    dom.undo.disabled = busy || state.undo.length === 0;
+    dom.clear.disabled = busy;
+    dom.download.disabled = busy || !state.resultCanvas;
+  }
+
+  function invalidateResult() {
+    if (!state.resultCanvas) return;
+    state.resultCanvas = null;
+    dom.resultHint.textContent = '—';
+    dom.download.disabled = true;
+    drawResult();
+  }
+
+  function clamp(v, a, b) { return Math.min(b, Math.max(a, v)); }
+
+  /* ---------- loading ---------- */
+
+  function loadFile(file) {
+    if (!file) return;
+    if (file.type && file.type.indexOf('image/') !== 0) {
+      setStatus('That file is not an image.', 'bad');
+      return;
+    }
+    setStatus('Loading…');
+
+    var url = URL.createObjectURL(file);
+    var img = new Image();
+    img.onload = function () {
+      URL.revokeObjectURL(url);
+      startImage(img, file.name);
+    };
+    img.onerror = function () {
+      URL.revokeObjectURL(url);
+      setStatus('Could not read that image.', 'bad');
+    };
+    img.src = url;
+  }
+
+  function startImage(img, fileName) {
+    state.bitmap = img;
+    state.srcW = img.naturalWidth || img.width;
+    state.srcH = img.naturalHeight || img.height;
+
+    var scale = Math.min(1, MAX_WORK / Math.max(state.srcW, state.srcH));
+    state.workW = Math.max(1, Math.round(state.srcW * scale));
+    state.workH = Math.max(1, Math.round(state.srcH * scale));
+
+    var wc = document.createElement('canvas');
+    wc.width = state.workW;
+    wc.height = state.workH;
+    var wctx = wc.getContext('2d', { willReadFrequently: true });
+    wctx.drawImage(img, 0, 0, state.workW, state.workH);
+    state.workCanvas = wc;
+    state.original = wctx.getImageData(0, 0, state.workW, state.workH);
+
+    state.mask = new Uint8Array(state.workW * state.workH);
+    state.resultCanvas = null;
+    state.undo = [];
+    state.sel = null;
+    state.drag = null;
+    state.baseName = (fileName || 'image').replace(/\.[^.]+$/, '') || 'image';
+
+    rebuildMaskCanvas();
+    dom.app.hidden = false;
+    dom.drop.classList.add('compact');
+    dom.download.disabled = true;
+    dom.resultHint.textContent = '—';
+    dom.undo.disabled = true;
+
+    setStatus(state.srcW + '×' + state.srcH + ' loaded — now mark the mark.');
+
+    requestAnimationFrame(function () {
+      layout();
+      drawEditor();
+    });
+    setTimeout(layout, 80);
+  }
+
+  /* ---------- layout ---------- */
+
+  function layout() {
+    if (!state.bitmap) return;
+    var dpr = Math.min(window.devicePixelRatio || 1, 2);
+    var views = {};
+
+    ['editor', 'result'].forEach(function (key) {
+      var canvas = dom[key];
+      var stage = canvas.parentElement;
+      var aw = Math.max(120, stage.clientWidth - 24);
+      var ah = Math.max(120, stage.clientHeight - 24);
+      var s = Math.min(aw / state.srcW, ah / state.srcH);
+      var dw = Math.max(1, Math.round(state.srcW * s));
+      var dh = Math.max(1, Math.round(state.srcH * s));
+
+      canvas.style.width = dw + 'px';
+      canvas.style.height = dh + 'px';
+      canvas.width = Math.round(dw * dpr);
+      canvas.height = Math.round(dh * dpr);
+
+      var ctx = canvas.getContext('2d');
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      views[key] = { dw: dw, dh: dh, s: s, ox: (aw - dw) / 2, oy: (ah - dh) / 2, dpr: dpr };
+    });
+
+    state.view = views;
+    drawEditor();
+    drawResult();
+  }
+
+  function drawChecker(ctx, w, h) {
+    ctx.fillStyle = '#0f1218';
+    ctx.fillRect(0, 0, w, h);
+    var bs = 16;
+    ctx.fillStyle = '#151a22';
+    for (var y = 0; y < h; y += bs) {
+      for (var x = 0; x < w; x += bs) {
+        if (((x / bs) + (y / bs)) % 2 === 0) ctx.fillRect(x, y, bs, bs);
+      }
+    }
+  }
+
+  function drawEditor() {
+    var v = state.view && state.view.editor;
+    if (!v) return;
+    var ctx = dom.editor.getContext('2d');
+    ctx.setTransform(v.dpr, 0, 0, v.dpr, 0, 0);
+    ctx.clearRect(0, 0, v.dw, v.dh);
+    drawChecker(ctx, v.dw, v.dh);
+
+    ctx.save();
+    ctx.translate(v.ox, v.oy);
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(state.bitmap, 0, 0, state.srcW, state.srcH, 0, 0, v.dw, v.dh);
+
+    if (state.mask && state.maskCanvas.width) {
+      ctx.globalAlpha = 0.5;
+      ctx.drawImage(state.maskCanvas, 0, 0, state.workW, state.workH, 0, 0, v.dw, v.dh);
+      ctx.globalAlpha = 1;
+    }
+
+    if (state.sel) {
+      var sx = v.dw / state.workW;
+      var sy = v.dh / state.workH;
+      var x = state.sel.x0 * sx, y = state.sel.y0 * sy;
+      var w = (state.sel.x1 - state.sel.x0) * sx;
+      var h = (state.sel.y1 - state.sel.y0) * sy;
+      ctx.fillStyle = 'rgba(122,162,247,0.12)';
+      ctx.fillRect(x, y, w, h);
+      ctx.strokeStyle = '#7aa2f7';
+      ctx.lineWidth = 2;
+      ctx.strokeRect(x, y, w, h);
+    }
+    ctx.restore();
+  }
+
+  function drawResult() {
+    var v = state.view && state.view.result;
+    if (!v) return;
+    var ctx = dom.result.getContext('2d');
+    ctx.setTransform(v.dpr, 0, 0, v.dpr, 0, 0);
+    ctx.clearRect(0, 0, v.dw, v.dh);
+    drawChecker(ctx, v.dw, v.dh);
+
+    if (!state.resultCanvas) {
+      ctx.fillStyle = '#5b6478';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.font = '13px ui-sans-serif, system-ui, sans-serif';
+      ctx.fillText('Result appears here', v.dw / 2, v.dh / 2);
+      return;
+    }
+    ctx.save();
+    ctx.translate(v.ox, v.oy);
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(state.resultCanvas, 0, 0, state.workW, state.workH, 0, 0, v.dw, v.dh);
+    ctx.restore();
+  }
+
+  /* ---------- mask ---------- */
+
+  function rebuildMaskCanvas() {
+    var mc = state.maskCanvas;
+    mc.width = state.workW;
+    mc.height = state.workH;
+    var mctx = mc.getContext('2d');
+    var img = mctx.createImageData(state.workW, state.workH);
+    var d = img.data;
+    var m = state.mask;
+    for (var i = 0, j = 0; i < m.length; i++, j += 4) {
+      if (m[i]) { d[j] = 247; d[j + 1] = 118; d[j + 2] = 128; d[j + 3] = 200; }
+    }
+    mctx.putImageData(img, 0, 0);
+  }
+
+  function scheduleMaskCanvas() {
+    if (maskRaf) return;
+    maskRaf = requestAnimationFrame(function () {
+      maskRaf = 0;
+      rebuildMaskCanvas();
+      drawEditor();
+    });
+  }
+
+  function pushUndo() {
+    state.undo.push(state.mask.slice());
+    if (state.undo.length > UNDO_LIMIT) state.undo.shift();
+    dom.undo.disabled = false;
+  }
+
+  function undo() {
+    var prev = state.undo.pop();
+    if (!prev) return;
+    invalidateResult();
+    state.mask.set(prev);
+    rebuildMaskCanvas();
+    drawEditor();
+    dom.undo.disabled = state.undo.length === 0;
+  }
+
+  function clearMask() {
+    if (!state.mask) return;
+    pushUndo();
+    state.mask.fill(0);
+    invalidateResult();
+    rebuildMaskCanvas();
+    drawEditor();
+    dom.undo.disabled = state.undo.length === 0;
+    setStatus('Area cleared.');
+  }
+
+  /* ---------- painting ---------- */
+
+  function pointerToWorking(e) {
+    var r = dom.editor.getBoundingClientRect();
+    var v = state.view.editor;
+    return {
+      x: clamp((e.clientX - r.left) / v.s, 0, state.workW - 0.01),
+      y: clamp((e.clientY - r.top) / v.s, 0, state.workH - 0.01)
+    };
+  }
+
+  function paintDot(p, radius, erase) {
+    var m = state.mask, w = state.workW, h = state.workH;
+    var x0 = clamp(Math.floor(p.x - radius), 0, w - 1);
+    var x1 = clamp(Math.ceil(p.x + radius), 0, w - 1);
+    var y0 = clamp(Math.floor(p.y - radius), 0, h - 1);
+    var y1 = clamp(Math.ceil(p.y + radius), 0, h - 1);
+    var r2 = radius * radius;
+    for (var y = y0; y <= y1; y++) {
+      for (var x = x0; x <= x1; x++) {
+        var dx = x + 0.5 - p.x;
+        var dy = y + 0.5 - p.y;
+        if (dx * dx + dy * dy <= r2) m[y * w + x] = erase ? 0 : 255;
+      }
+    }
+  }
+
+  function paintLine(a, b, radius, erase) {
+    var dist = Math.hypot(b.x - a.x, b.y - a.y);
+    var steps = Math.max(1, Math.ceil(dist / Math.max(1, radius * 0.25)));
+    for (var i = 0; i <= steps; i++) {
+      var t = i / steps;
+      paintDot(
+        { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t },
+        radius, erase
+      );
+    }
+  }
+
+  function applyBox(sel) {
+    var w = state.workW, h = state.workH;
+    var x0 = clamp(Math.floor(sel.x0), 0, w - 1);
+    var x1 = clamp(Math.ceil(sel.x1), 0, w - 1);
+    var y0 = clamp(Math.floor(sel.y0), 0, h - 1);
+    var y1 = clamp(Math.ceil(sel.y1), 0, h - 1);
+    var m = state.mask;
+    for (var y = y0; y <= y1; y++) {
+      for (var x = x0; x <= x1; x++) m[y * w + x] = 255;
+    }
+  }
+
+  dom.editor.addEventListener('pointerdown', function (e) {
+    if (!state.bitmap || state.processing) return;
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    e.preventDefault();
+    try { dom.editor.setPointerCapture(e.pointerId); } catch (err) {}
+
+    pushUndo();
+    var p = pointerToWorking(e);
+
+    if (state.mode === 'box') {
+      state.drag = 'box';
+      state.sel = { x0: p.x, y0: p.y, x1: p.x, y1: p.y };
+    } else {
+      state.drag = state.mode;
+      state.last = p;
+      paintDot(p, state.brushRadius, state.mode === 'erase');
+      invalidateResult();
+      scheduleMaskCanvas();
+      drawEditor();
+    }
+  });
+
+  dom.editor.addEventListener('pointermove', function (e) {
+    if (!state.drag) return;
+    var p = pointerToWorking(e);
+
+    if (state.drag === 'box') {
+      state.sel = {
+        x0: Math.min(state.sel.x0, p.x),
+        y0: Math.min(state.sel.y0, p.y),
+        x1: Math.max(state.sel.x1, p.x),
+        y1: Math.max(state.sel.y1, p.y)
+      };
+      drawEditor();
+      return;
+    }
+
+    paintLine(state.last, p, state.brushRadius, state.drag === 'erase');
+    state.last = p;
+    invalidateResult();
+    scheduleMaskCanvas();
+    drawEditor();
+  });
+
+  function endDrag() {
+    if (!state.drag) return;
+    if (state.drag === 'box' && state.sel) {
+      applyBox(state.sel);
+      state.sel = null;
+      invalidateResult();
+      rebuildMaskCanvas();
+      drawEditor();
+    }
+    state.drag = null;
+    state.last = null;
+  }
+
+  dom.editor.addEventListener('pointerup', endDrag);
+  dom.editor.addEventListener('pointercancel', endDrag);
+
+  /* ---------- modes ---------- */
+
+  dom.modes.addEventListener('click', function (e) {
+    var btn = e.target.closest('button[data-mode]');
+    if (!btn) return;
+    state.mode = btn.dataset.mode;
+    Array.prototype.forEach.call(dom.modes.querySelectorAll('button'), function (b) {
+      b.classList.toggle('active', b === btn);
+    });
+    dom.brushWrap.hidden = state.mode === 'box';
+  });
+
+  dom.brush.addEventListener('input', function () {
+    state.brushRadius = Number(dom.brush.value);
+  });
+
+  dom.undo.addEventListener('click', undo);
+  dom.clear.addEventListener('click', clearMask);
+
+  /* ---------- inpainting ---------- */
+
+  // Fills masked pixels by averaging surrounding (unmasked) pixels, repeatedly.
+  // Runs in chunks so the page stays responsive and a progress bar can update.
+  function inpaint(src, w, h, mask, onProgress) {
+    return new Promise(function (resolve, reject) {
+      var cur = new Uint8ClampedArray(src);
+      var next = new Uint8ClampedArray(src);
+      var NEIGH = [
+        [-1, 0, 1], [1, 0, 1], [0, -1, 1], [0, 1, 1],
+        [-1, -1, 0.6], [1, -1, 0.6], [-1, 1, 0.6], [1, 1, 0.6]
+      ];
+
+      var maskCount = 0;
+      for (var i = 0; i < mask.length; i++) if (mask[i]) maskCount++;
+      if (maskCount === 0) { resolve(cur); return; }
+
+      // Collect the masked pixels once, then only touch those on every pass.
+      var xs = new Int32Array(maskCount);
+      var ys = new Int32Array(maskCount);
+      var t = 0;
+      for (var p = 0; p < mask.length; p++) {
+        if (mask[p]) { xs[t] = p % w; ys[t] = (p / w) | 0; t++; }
+      }
+
+      // Distance from every masked pixel to the nearest clean pixel, so the fill
+      // gets as many passes as it needs to propagate inward.
+      var dist = new Float32Array(w * h);
+      for (var dp = 0; dp < dist.length; dp++) dist[dp] = mask[dp] ? 1e6 : 0;
+      for (var fy = 0; fy < h; fy++) {
+        for (var fx = 0; fx < w; fx++) {
+          var fi = fy * w + fx;
+          if (dist[fi] === 0) continue;
+          var fb = dist[fi];
+          if (fy > 0) fb = Math.min(fb, dist[fi - w] + 1);
+          if (fx > 0) fb = Math.min(fb, dist[fi - 1] + 1);
+          if (fx > 0 && fy > 0) fb = Math.min(fb, dist[fi - w - 1] + 1.4);
+          dist[fi] = fb;
+        }
+      }
+      for (var by = h - 1; by >= 0; by--) {
+        for (var bx = w - 1; bx >= 0; bx--) {
+          var bi = by * w + bx;
+          if (dist[bi] === 0) continue;
+          var bb = dist[bi];
+          if (by < h - 1) bb = Math.min(bb, dist[bi + w] + 1);
+          if (bx < w - 1) bb = Math.min(bb, dist[bi + 1] + 1);
+          if (bx < w - 1 && by < h - 1) bb = Math.min(bb, dist[bi + w + 1] + 1.4);
+          dist[bi] = bb;
+        }
+      }
+      var maxDist = 0;
+      for (var mi = 0; mi < dist.length; mi++) if (dist[mi] > maxDist) maxDist = dist[mi];
+
+      // Seed the fill with local colour where the mark touches clean pixels,
+      // otherwise with the average colour of the ring around it.
+      var sr = 0, sg = 0, sb = 0, sn = 0;
+      for (var t2 = 0; t2 < mask.length; t2++) {
+        if (!mask[t2]) continue;
+        var ix = t2 % w, iy = (t2 / w) | 0;
+        for (var k2 = 0; k2 < NEIGH.length; k2++) {
+          var nx = ix + NEIGH[k2][0], ny = iy + NEIGH[k2][1];
+          if (nx < 0 || ny < 0 || nx >= w || ny >= h) continue;
+          if (mask[ny * w + nx]) continue;
+          var ni = (ny * w + nx) * 4;
+          sr += cur[ni] * NEIGH[k2][2];
+          sg += cur[ni + 1] * NEIGH[k2][2];
+          sb += cur[ni + 2] * NEIGH[k2][2];
+          sn += NEIGH[k2][2];
+        }
+      }
+      var baseR = sn ? Math.round(sr / sn) : 0;
+      var baseG = sn ? Math.round(sg / sn) : 0;
+      var baseB = sn ? Math.round(sb / sn) : 0;
+
+      for (var t3 = 0; t3 < mask.length; t3++) {
+        if (!mask[t3]) continue;
+        var ix2 = t3 % w, iy2 = (t3 / w) | 0;
+        var r2 = 0, g2 = 0, b2 = 0, n2 = 0;
+        for (var k3 = 0; k3 < NEIGH.length; k3++) {
+          var nx2 = ix2 + NEIGH[k3][0], ny2 = iy2 + NEIGH[k3][1];
+          if (nx2 < 0 || ny2 < 0 || nx2 >= w || ny2 >= h) continue;
+          if (mask[ny2 * w + nx2]) continue;
+          var ni2 = (ny2 * w + nx2) * 4;
+          r2 += cur[ni2] * NEIGH[k3][2];
+          g2 += cur[ni2 + 1] * NEIGH[k3][2];
+          b2 += cur[ni2 + 2] * NEIGH[k3][2];
+          n2 += NEIGH[k3][2];
+        }
+        var i2 = t3 * 4;
+        if (n2 > 0) {
+          next[i2] = Math.round(r2 / n2);
+          next[i2 + 1] = Math.round(g2 / n2);
+          next[i2 + 2] = Math.round(b2 / n2);
+        } else {
+          next[i2] = baseR;
+          next[i2 + 1] = baseG;
+          next[i2 + 2] = baseB;
+        }
+        next[i2 + 3] = 255;
+      }
+      var seeded = next;
+      next = cur;
+      cur = seeded;
+
+      var iterations = Math.max(40, Math.min(250, Math.ceil(maxDist) + 25));
+      var budgetIterations = 70000000 / (maskCount * 8);
+      if (iterations > budgetIterations) iterations = Math.max(24, Math.floor(budgetIterations));
+      var progressChunk = 0;
+
+      function runPasses(from, to) {
+        for (var it = from; it < to; it++) {
+          for (t = 0; t < maskCount; t++) {
+            var x = xs[t];
+            var y = ys[t];
+            var i = (y * w + x) * 4;
+            var r = 0, g = 0, b = 0, n = 0;
+            // Average every neighbour, masked ones included: they already hold
+            // the seeded fill, which is what carries the colour inward.
+            for (var k = 0; k < NEIGH.length; k++) {
+              var nx = x + NEIGH[k][0];
+              var ny = y + NEIGH[k][1];
+              if (nx < 0 || ny < 0 || nx >= w || ny >= h) continue;
+              var ni = (ny * w + nx) * 4;
+              r += cur[ni] * NEIGH[k][2];
+              g += cur[ni + 1] * NEIGH[k][2];
+              b += cur[ni + 2] * NEIGH[k][2];
+              n += NEIGH[k][2];
+            }
+            if (n > 0) {
+              next[i] = Math.round(r / n);
+              next[i + 1] = Math.round(g / n);
+              next[i + 2] = Math.round(b / n);
+              next[i + 3] = 255;
+            }
+          }
+          var tmp = cur; cur = next; next = tmp;
+        }
+      }
+
+      function run() {
+        var started = performance.now();
+        // Slice by wall-clock time, not pass count: background tabs throttle
+        // short setTimeout chains, which used to stretch a 2s job into 20s.
+        while (progressChunk < iterations) {
+          var from = progressChunk;
+          progressChunk = Math.min(iterations, progressChunk + 8);
+          runPasses(from, progressChunk);
+          if (performance.now() - started >= 120) break;
+        }
+        onProgress(progressChunk / iterations);
+        if (progressChunk < iterations) {
+          setTimeout(run, 0);
+        } else {
+          onProgress(1);
+          resolve(cur);
+        }
+      }
+
+      run();
+    });
+  }
+
+  /* ---------- actions ---------- */
+
+  function process() {
+    if (!state.bitmap || state.processing) return;
+
+    var count = 0;
+    for (var i = 0; i < state.mask.length; i++) if (state.mask[i]) count++;
+    if (count === 0) {
+      setStatus('Mark the mark first — use Box or Brush.', 'bad');
+      return;
+    }
+
+    setBusy(true);
+    dom.progressWrap.hidden = false;
+    dom.progress.value = 0;
+    setStatus('Repairing…');
+
+    var t0 = performance.now();
+    var src = state.original.data;
+    var total = state.workW * state.workH;
+    var large = count > total * 0.2;
+
+    inpaint(src, state.workW, state.workH, state.mask, function (p) {
+      dom.progress.value = Math.round(p * 100);
+    }).then(function (out) {
+      var rc = document.createElement('canvas');
+      rc.width = state.workW;
+      rc.height = state.workH;
+      rc.getContext('2d').putImageData(new ImageData(out, state.workW, state.workH), 0, 0);
+      state.resultCanvas = rc;
+      drawResult();
+      dom.download.disabled = false;
+      dom.resultHint.textContent = state.workW + '×' + state.workH;
+      setStatus(
+        'Done in ' + ((performance.now() - t0) / 1000).toFixed(1) + 's — download the PNG.' +
+        (large ? ' Large area — the fill will be soft; cropping is usually cleaner.' : ''),
+        'ok'
+      );
+    }).catch(function (err) {
+      console.error(err);
+      setStatus('Repair failed: ' + err.message, 'bad');
+    }).then(function () {
+      dom.progressWrap.hidden = true;
+      setBusy(false);
+    });
+  }
+
+  dom.process.addEventListener('click', process);
+
+  dom.download.addEventListener('click', function () {
+    if (!state.resultCanvas) return;
+    var a = document.createElement('a');
+    a.download = state.baseName + '-cleaned.png';
+    a.href = state.resultCanvas.toDataURL('image/png');
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+  });
+
+  /* ---------- input ---------- */
+
+  dom.browse.addEventListener('click', function () { dom.file.click(); });
+  dom.file.addEventListener('change', function () {
+    if (dom.file.files && dom.file.files[0]) loadFile(dom.file.files[0]);
+    dom.file.value = '';
+  });
+
+  ['dragenter', 'dragover'].forEach(function (ev) {
+    document.addEventListener(ev, function (e) {
+      e.preventDefault();
+      dom.drop.classList.add('drag');
+    });
+  });
+  ['dragleave', 'dragend'].forEach(function (ev) {
+    document.addEventListener(ev, function () { dom.drop.classList.remove('drag'); });
+  });
+  document.addEventListener('drop', function (e) {
+    e.preventDefault();
+    dom.drop.classList.remove('drag');
+    var f = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
+    if (f) loadFile(f);
+  });
+
+  document.addEventListener('paste', function (e) {
+    var items = e.clipboardData && e.clipboardData.items;
+    if (!items) return;
+    for (var i = 0; i < items.length; i++) {
+      if (items[i].type && items[i].type.indexOf('image/') === 0) {
+        var f = items[i].getAsFile();
+        if (f) { loadFile(f); e.preventDefault(); }
+        break;
+      }
+    }
+  });
+
+  document.addEventListener('keydown', function (e) {
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
+      e.preventDefault();
+      undo();
+    } else if (e.key === 'Escape') {
+      if (state.sel) { state.sel = null; drawEditor(); }
+    }
+  });
+
+  var resizeTimer = 0;
+  window.addEventListener('resize', function () {
+    clearTimeout(resizeTimer);
+    resizeTimer = setTimeout(layout, 120);
+  });
+  document.addEventListener('visibilitychange', function () {
+    if (!document.hidden) layout();
+  });
+
+  })();
+</script>
+</body>
+</html>
