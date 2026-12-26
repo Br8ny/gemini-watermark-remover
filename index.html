@@ -97,6 +97,18 @@
   progress { width: 100%; height: 14px; }
   .progress-wrap { flex: 1 1 220px; }
 
+  .video-bar {
+    grid-column: 1 / -1;
+    display: flex; align-items: center; gap: 10px;
+    background: var(--panel); border: 1px solid var(--line);
+    border-radius: 14px; padding: 10px 12px;
+  }
+  .video-bar input[type="range"] { flex: 1 1 auto; width: auto; }
+  .time {
+    font-size: 12px; color: var(--muted); min-width: 104px;
+    text-align: right; font-variant-numeric: tabular-nums;
+  }
+
   .note {
     margin-top: 18px; color: var(--muted); font-size: 13px;
     display: grid; gap: 8px; max-width: 860px;
@@ -115,17 +127,17 @@
 <div class="wrap">
   <header>
     <h1>Watermark remover</h1>
-    <p>Runs entirely in your browser — no uploads, no server, works with the internet off.</p>
+    <p>Images and videos — runs entirely in your browser. No uploads, no server, works with the internet off.</p>
   </header>
 
   <section id="drop" class="drop">
-    <input type="file" id="file" accept="image/*" hidden />
+    <input type="file" id="file" accept="image/*,video/*" hidden />
     <div class="drop-main">
       <p>
-        <strong>Drop an image here</strong>
-        <span class="sub">or paste from clipboard · Ctrl/Cmd + V</span>
+        <strong>Drop an image or video here</strong>
+        <span class="sub">MP4, WebM, MOV · or paste an image · Ctrl/Cmd + V</span>
       </p>
-      <button id="browse" type="button">Choose image</button>
+      <button id="browse" type="button">Choose file</button>
     </div>
   </section>
 
@@ -172,22 +184,75 @@
     </div>
   </section>
 
+  <section id="videoApp" class="app" hidden>
+    <div class="video-bar">
+      <button type="button" id="videoPlay">Play</button>
+      <input type="range" id="videoScrub" min="0" max="1000" value="0" step="1" aria-label="Video position" />
+      <span class="time" id="videoTime">0:00 / 0:00</span>
+    </div>
+
+    <div class="panel">
+      <div class="panel-head">
+        <span>1 · Mark the watermark</span>
+        <span class="hint" id="videoHint">—</span>
+      </div>
+      <div class="stage"><canvas id="videoEditor"></canvas></div>
+    </div>
+
+    <div class="panel">
+      <div class="panel-head">
+        <span>2 · Result</span>
+        <span class="hint" id="videoResultHint">—</span>
+      </div>
+      <div class="stage"><canvas id="videoResult"></canvas></div>
+    </div>
+
+    <div class="controls">
+      <div class="seg" id="videoModes">
+        <button type="button" data-vmode="box" class="active">Box</button>
+        <button type="button" data-vmode="paint">Brush</button>
+        <button type="button" data-vmode="erase">Erase</button>
+      </div>
+
+      <label class="brush-wrap" id="videoBrushWrap">
+        Size
+        <input type="range" id="videoBrush" min="4" max="160" value="36" />
+      </label>
+
+      <button type="button" id="videoUndo" disabled>Undo</button>
+      <button type="button" id="videoClear">Clear area</button>
+
+      <div class="progress-wrap" id="videoProgressWrap" hidden>
+        <progress id="videoProgress" value="0" max="100"></progress>
+      </div>
+
+      <button type="button" id="videoProcess" class="primary">Remove from video</button>
+      <button type="button" id="videoDownload" disabled>Download WebM</button>
+
+      <div class="status" id="videoStatus" role="status" aria-live="polite">Load a video to begin.</div>
+    </div>
+  </section>
+
   <div class="note">
     <h2>What this does</h2>
     <ul>
-      <li>You mark the area of the mark (a box or a brush), then it fills those pixels from the surrounding image and gives you a PNG.</li>
-      <li>It is a patch-free fill (diffusion), so it works best on simple backgrounds — sky, walls, bokeh, flat colour. On busy textures it may look soft.</li>
-      <li>Everything stays on your machine: the image never leaves the tab, and the page needs no network at all.</li>
+      <li><strong>Images:</strong> you mark the area of the mark (a box or a brush), then it fills those pixels from the surrounding image and gives you a PNG.</li>
+      <li><strong>Videos:</strong> scrub to a frame, mark the static watermark, then it replaces those pixels in every frame using the surrounding image. It keeps the original audio and exports a WebM.</li>
+      <li>The image/video fill is a patch-free fill (diffusion), so it works best on simple backgrounds — sky, walls, bokeh, flat colour. On busy textures it may look soft.</li>
+      <li>Everything stays on your machine: the file never leaves the tab, and the page needs no network at all.</li>
     </ul>
 
     <h2>What it cannot do</h2>
     <ul>
       <li>Gemini's watermark is normally not a visible logo — it is an invisible signature (SynthID) embedded in the pixel data. No browser tool, offline or otherwise, strips that; it is designed to survive resizing and re-compression, and it is not a visible mark you can paint over.</li>
-      <li>If your image has a visible label or logo, this removes that visible part. It does not recover detail that was never there.</li>
+      <li>If your video has a visible logo or label, this removes that visible part from a <em>static</em> mark. It does not remove a watermark that moves with the scene, and it cannot recover detail that was never there.</li>
+      <li>Video exports are WebM (VP9/VP8 + Opus) recorded locally. Some players and editors prefer MP4; converting the WebM is usually straightforward.</li>
       <li>For a watermark in a corner, cropping is usually cleaner than filling.</li>
     </ul>
   </div>
 </div>
+
+<video id="videoSource" playsinline preload="auto" style="display:none"></video>
 
 <script>
 (function () {
@@ -270,8 +335,15 @@
 
   function loadFile(file) {
     if (!file) return;
+    var isVideo = (file.type && file.type.indexOf('video/') === 0) ||
+      /\.(mp4|webm|mov|m4v|ogv|mkv)$/i.test(file.name || '');
+    if (isVideo) {
+      if (window.__wmLoadVideo) window.__wmLoadVideo(file);
+      else setStatus('Video support failed to load.', 'bad');
+      return;
+    }
     if (file.type && file.type.indexOf('image/') !== 0) {
-      setStatus('That file is not an image.', 'bad');
+      setStatus('That file is not an image or video.', 'bad');
       return;
     }
     setStatus('Loading…');
@@ -315,6 +387,7 @@
 
     rebuildMaskCanvas();
     dom.app.hidden = false;
+    document.getElementById('videoApp').hidden = true;
     dom.drop.classList.add('compact');
     dom.download.disabled = true;
     dom.resultHint.textContent = '—';
@@ -889,6 +962,875 @@
     if (!document.hidden) layout();
   });
 
+  })();
+
+  /* ================= VIDEO ================= */
+  (function () {
+    'use strict';
+
+    var MAX_WORK = 960;
+    var SAMPLE_FPS = 6;
+    var MAX_SAMPLES = 600;
+    var UNDO_LIMIT = 20;
+
+    function el(id) { return document.getElementById(id); }
+
+    var dom = {
+      drop: el('drop'),
+      videoApp: el('videoApp'),
+      videoSource: el('videoSource'),
+      videoEditor: el('videoEditor'),
+      videoResult: el('videoResult'),
+      videoPlay: el('videoPlay'),
+      videoScrub: el('videoScrub'),
+      videoTime: el('videoTime'),
+      videoHint: el('videoHint'),
+      videoResultHint: el('videoResultHint'),
+      videoModes: el('videoModes'),
+      videoBrushWrap: el('videoBrushWrap'),
+      videoBrush: el('videoBrush'),
+      videoUndo: el('videoUndo'),
+      videoClear: el('videoClear'),
+      videoProgressWrap: el('videoProgressWrap'),
+      videoProgress: el('videoProgress'),
+      videoProcess: el('videoProcess'),
+      videoDownload: el('videoDownload'),
+      videoStatus: el('videoStatus')
+    };
+
+    var v = {
+      url: null,
+      video: dom.videoSource,
+      ww: 0,
+      hh: 0,
+      duration: 0,
+      mask: null,
+      maskCanvas: document.createElement('canvas'),
+      frameCanvas: document.createElement('canvas'),
+      frameCtx: null,
+      resultCanvas: null,
+      outputBlob: null,
+      undo: [],
+      vmode: 'box',
+      brushRadius: 36,
+      drag: null,
+      last: null,
+      sel: null,
+      processing: false,
+      view: null,
+      baseName: 'video',
+      scrubbing: false
+    };
+
+    var maskRaf = 0;
+
+    function setStatus(msg, kind) {
+      dom.videoStatus.textContent = msg || '';
+      if (kind) dom.videoStatus.dataset.kind = kind;
+      else delete dom.videoStatus.dataset.kind;
+    }
+
+    function setBusy(busy) {
+      v.processing = busy;
+      dom.videoProcess.disabled = busy;
+      dom.videoUndo.disabled = busy || v.undo.length === 0;
+      dom.videoClear.disabled = busy;
+      dom.videoDownload.disabled = busy || !v.outputBlob;
+    }
+
+    function clamp(v2, a, b) { return Math.min(b, Math.max(a, v2)); }
+
+    function fmtTime(sec) {
+      if (!isFinite(sec) || sec < 0) sec = 0;
+      var h = Math.floor(sec / 3600);
+      var m = Math.floor((sec % 3600) / 60);
+      var s = Math.floor(sec % 60);
+      var mm = h > 0 ? String(m).padStart(2, '0') : String(m);
+      return (h > 0 ? h + ':' : '') + mm + ':' + String(s).padStart(2, '0');
+    }
+
+    function seekTo(t) {
+      return new Promise(function (resolve, reject) {
+        var video = v.video;
+        if (!video) { reject(new Error('No video loaded.')); return; }
+        if (Math.abs(video.currentTime - t) < 0.001) { resolve(); return; }
+        var done = false;
+        function cleanup() {
+          video.removeEventListener('seeked', onSeeked);
+          video.removeEventListener('error', onError);
+        }
+        function onSeeked() { if (done) return; done = true; cleanup(); resolve(); }
+        function onError() { if (done) return; done = true; cleanup(); reject(new Error('Video seek failed.')); }
+        video.addEventListener('seeked', onSeeked);
+        video.addEventListener('error', onError);
+        try { video.currentTime = t; } catch (err) { cleanup(); reject(err); }
+      });
+    }
+
+    function countMask() {
+      var n = 0;
+      for (var i = 0; i < v.mask.length; i++) if (v.mask[i]) n++;
+      return n;
+    }
+
+    /* ---------- loading ---------- */
+
+    function loadVideo(file) {
+      if (!file) return;
+      if (v.url) URL.revokeObjectURL(v.url);
+      v.url = URL.createObjectURL(file);
+      v.baseName = (file.name || 'video').replace(/\.[^.]+$/, '') || 'video';
+      v.video.src = v.url;
+      v.video.load();
+
+      v.video.onloadedmetadata = function () {
+        var vw = v.video.videoWidth;
+        var vh = v.video.videoHeight;
+        if (!vw || !vh) {
+          setStatus('Could not read the video dimensions.', 'bad');
+          return;
+        }
+        var scale = Math.min(1, MAX_WORK / Math.max(vw, vh));
+        v.ww = Math.max(1, Math.round(vw * scale));
+        v.hh = Math.max(1, Math.round(vh * scale));
+        v.duration = isFinite(v.video.duration) ? v.video.duration : 0;
+        v.mask = new Uint8Array(v.ww * v.hh);
+        v.resultCanvas = null;
+        v.outputBlob = null;
+        v.undo = [];
+        v.drag = null;
+        v.sel = null;
+        v.frameCanvas.width = v.ww;
+        v.frameCanvas.height = v.hh;
+        v.frameCtx = v.frameCanvas.getContext('2d');
+        rebuildMaskCanvas();
+
+        el('app').hidden = true;
+        dom.videoApp.hidden = false;
+        dom.drop.classList.add('compact');
+        dom.videoDownload.disabled = true;
+        dom.videoHint.textContent = 'drag a box or brush over the mark';
+        dom.videoResultHint.textContent = '—';
+        dom.videoUndo.disabled = true;
+        v.video.muted = false;
+        v.video.volume = 0.35;
+
+        setStatus('Video loaded — scrub to the watermark and mark it.');
+        drawVideoFrame();
+        drawVideoEditor();
+        layoutVideo();
+        updateTimeUI();
+      };
+
+      v.video.onerror = function () {
+        if (v.url) URL.revokeObjectURL(v.url);
+        v.url = null;
+        setStatus('Could not read that video.', 'bad');
+      };
+    }
+
+    /* ---------- layout / drawing ---------- */
+
+    function layoutVideo() {
+      if (!v.video || !v.ww || !v.video.videoWidth) return;
+      var dpr = Math.min(window.devicePixelRatio || 1, 2);
+      var views = {};
+
+      ['videoEditor', 'videoResult'].forEach(function (key) {
+        var canvas = dom[key];
+        var stage = canvas.parentElement;
+        var aw = Math.max(120, stage.clientWidth - 24);
+        var ah = Math.max(120, stage.clientHeight - 24);
+        var s = Math.min(aw / v.video.videoWidth, ah / v.video.videoHeight);
+        var dw = Math.max(1, Math.round(v.video.videoWidth * s));
+        var dh = Math.max(1, Math.round(v.video.videoHeight * s));
+
+        canvas.style.width = dw + 'px';
+        canvas.style.height = dh + 'px';
+        canvas.width = Math.round(dw * dpr);
+        canvas.height = Math.round(dh * dpr);
+
+        var ctx = canvas.getContext('2d');
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        views[key] = { dw: dw, dh: dh, s: s, ox: (aw - dw) / 2, oy: (ah - dh) / 2, dpr: dpr };
+      });
+
+      v.view = views;
+      drawVideoEditor();
+      drawVideoResult();
+    }
+
+    function drawVideoFrame() {
+      if (!v.frameCtx) return;
+      v.frameCtx.drawImage(v.video, 0, 0, v.ww, v.hh);
+    }
+
+    function drawVideoEditor() {
+      var vv = v.view && v.view.videoEditor;
+      if (!vv) return;
+      var ctx = dom.videoEditor.getContext('2d');
+      ctx.setTransform(vv.dpr, 0, 0, vv.dpr, 0, 0);
+      ctx.clearRect(0, 0, vv.dw, vv.dh);
+
+      ctx.save();
+      ctx.translate(vv.ox, vv.oy);
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = 'high';
+      if (v.frameCanvas.width) {
+        ctx.drawImage(v.frameCanvas, 0, 0, v.ww, v.hh, 0, 0, vv.dw, vv.dh);
+      }
+      if (v.maskCanvas.width) {
+        ctx.globalAlpha = 0.45;
+        ctx.drawImage(v.maskCanvas, 0, 0, v.ww, v.hh, 0, 0, vv.dw, vv.dh);
+        ctx.globalAlpha = 1;
+      }
+      if (v.sel) {
+        var sx = vv.dw / v.ww;
+        var sy = vv.dh / v.hh;
+        var x = v.sel.x0 * sx, y = v.sel.y0 * sy;
+        var w = (v.sel.x1 - v.sel.x0) * sx;
+        var h = (v.sel.y1 - v.sel.y0) * sy;
+        ctx.fillStyle = 'rgba(122,162,247,0.12)';
+        ctx.fillRect(x, y, w, h);
+        ctx.strokeStyle = '#7aa2f7';
+        ctx.lineWidth = 2;
+        ctx.strokeRect(x, y, w, h);
+      }
+      ctx.restore();
+    }
+
+    function drawVideoResult() {
+      var vv = v.view && v.view.videoResult;
+      if (!vv) return;
+      var ctx = dom.videoResult.getContext('2d');
+      ctx.setTransform(vv.dpr, 0, 0, vv.dpr, 0, 0);
+      ctx.clearRect(0, 0, vv.dw, vv.dh);
+
+      if (!v.resultCanvas) {
+        ctx.fillStyle = '#5b6478';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.font = '13px ui-sans-serif, system-ui, sans-serif';
+        ctx.fillText('Result appears here', vv.dw / 2, vv.dh / 2);
+        return;
+      }
+      ctx.save();
+      ctx.translate(vv.ox, vv.oy);
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = 'high';
+      ctx.drawImage(v.resultCanvas, 0, 0, v.ww, v.hh, 0, 0, vv.dw, vv.dh);
+      ctx.restore();
+    }
+
+    function rebuildMaskCanvas() {
+      var mc = v.maskCanvas;
+      mc.width = v.ww;
+      mc.height = v.hh;
+      var mctx = mc.getContext('2d');
+      var img = mctx.createImageData(v.ww, v.hh);
+      var d = img.data;
+      var m = v.mask;
+      for (var i = 0, j = 0; i < m.length; i++, j += 4) {
+        if (m[i]) { d[j] = 247; d[j + 1] = 118; d[j + 2] = 128; d[j + 3] = 200; }
+      }
+      mctx.putImageData(img, 0, 0);
+    }
+
+    function scheduleMaskCanvas() {
+      if (maskRaf) return;
+      maskRaf = requestAnimationFrame(function () {
+        maskRaf = 0;
+        rebuildMaskCanvas();
+        drawVideoEditor();
+      });
+    }
+
+    function invalidateVideoResult() {
+      if (!v.resultCanvas) return;
+      v.resultCanvas = null;
+      v.outputBlob = null;
+      dom.videoResultHint.textContent = '—';
+      dom.videoDownload.disabled = true;
+      drawVideoResult();
+    }
+
+    function pushUndo() {
+      v.undo.push(v.mask.slice());
+      if (v.undo.length > UNDO_LIMIT) v.undo.shift();
+      dom.videoUndo.disabled = false;
+    }
+
+    function undoVideo() {
+      var prev = v.undo.pop();
+      if (!prev) return;
+      invalidateVideoResult();
+      v.mask.set(prev);
+      rebuildMaskCanvas();
+      drawVideoEditor();
+      dom.videoUndo.disabled = v.undo.length === 0;
+    }
+
+    function clearVideoMask() {
+      if (!v.mask) return;
+      pushUndo();
+      v.mask.fill(0);
+      invalidateVideoResult();
+      rebuildMaskCanvas();
+      drawVideoEditor();
+      dom.videoUndo.disabled = v.undo.length === 0;
+      setStatus('Area cleared.');
+    }
+
+    /* ---------- painting ---------- */
+
+    function videoPointer(e) {
+      var rect = dom.videoEditor.getBoundingClientRect();
+      var vv = v.view.videoEditor;
+      return {
+        x: clamp((e.clientX - rect.left) * (v.ww / vv.dw), 0, v.ww - 0.01),
+        y: clamp((e.clientY - rect.top) * (v.hh / vv.dh), 0, v.hh - 0.01)
+      };
+    }
+
+    function paintDot(p, radius, erase) {
+      var m = v.mask, w = v.ww, h = v.hh;
+      var x0 = clamp(Math.floor(p.x - radius), 0, w - 1);
+      var x1 = clamp(Math.ceil(p.x + radius), 0, w - 1);
+      var y0 = clamp(Math.floor(p.y - radius), 0, h - 1);
+      var y1 = clamp(Math.ceil(p.y + radius), 0, h - 1);
+      var r2 = radius * radius;
+      for (var y = y0; y <= y1; y++) {
+        for (var x = x0; x <= x1; x++) {
+          var dx = x + 0.5 - p.x;
+          var dy = y + 0.5 - p.y;
+          if (dx * dx + dy * dy <= r2) m[y * w + x] = erase ? 0 : 255;
+        }
+      }
+    }
+
+    function paintLine(a, b, radius, erase) {
+      var dist = Math.hypot(b.x - a.x, b.y - a.y);
+      var steps = Math.max(1, Math.ceil(dist / Math.max(1, radius * 0.25)));
+      for (var i = 0; i <= steps; i++) {
+        var t = i / steps;
+        paintDot(
+          { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t },
+          radius, erase
+        );
+      }
+    }
+
+    function applyBox(sel) {
+      var w = v.ww, h = v.hh;
+      var x0 = clamp(Math.floor(sel.x0), 0, w - 1);
+      var x1 = clamp(Math.ceil(sel.x1), 0, w - 1);
+      var y0 = clamp(Math.floor(sel.y0), 0, h - 1);
+      var y1 = clamp(Math.ceil(sel.y1), 0, h - 1);
+      var m = v.mask;
+      for (var y = y0; y <= y1; y++) {
+        for (var x = x0; x <= x1; x++) m[y * w + x] = 255;
+      }
+    }
+
+    dom.videoEditor.addEventListener('pointerdown', function (e) {
+      if (!v.video || v.processing) return;
+      if (e.pointerType === 'mouse' && e.button !== 0) return;
+      e.preventDefault();
+      try { dom.videoEditor.setPointerCapture(e.pointerId); } catch (err) {}
+      pushUndo();
+      var p = videoPointer(e);
+
+      if (v.vmode === 'box') {
+        v.drag = 'box';
+        v.sel = { x0: p.x, y0: p.y, x1: p.x, y1: p.y };
+      } else {
+        v.drag = v.vmode;
+        v.last = p;
+        paintDot(p, v.brushRadius, v.vmode === 'erase');
+        invalidateVideoResult();
+        scheduleMaskCanvas();
+        drawVideoEditor();
+      }
+    });
+
+    dom.videoEditor.addEventListener('pointermove', function (e) {
+      if (!v.drag) return;
+      var p = videoPointer(e);
+
+      if (v.drag === 'box') {
+        v.sel = {
+          x0: Math.min(v.sel.x0, p.x),
+          y0: Math.min(v.sel.y0, p.y),
+          x1: Math.max(v.sel.x1, p.x),
+          y1: Math.max(v.sel.y1, p.y)
+        };
+        drawVideoEditor();
+        return;
+      }
+
+      paintLine(v.last, p, v.brushRadius, v.drag === 'erase');
+      v.last = p;
+      invalidateVideoResult();
+      scheduleMaskCanvas();
+      drawVideoEditor();
+    });
+
+    function endVideoDrag() {
+      if (!v.drag) return;
+      if (v.drag === 'box' && v.sel) {
+        applyBox(v.sel);
+        v.sel = null;
+        invalidateVideoResult();
+        rebuildMaskCanvas();
+        drawVideoEditor();
+      }
+      v.drag = null;
+      v.last = null;
+    }
+
+    dom.videoEditor.addEventListener('pointerup', endVideoDrag);
+    dom.videoEditor.addEventListener('pointercancel', endVideoDrag);
+
+    dom.videoModes.addEventListener('click', function (e) {
+      var btn = e.target.closest('button[data-vmode]');
+      if (!btn) return;
+      v.vmode = btn.dataset.vmode;
+      Array.prototype.forEach.call(dom.videoModes.querySelectorAll('button'), function (b) {
+        b.classList.toggle('active', b === btn);
+      });
+      dom.videoBrushWrap.hidden = v.vmode === 'box';
+    });
+
+    dom.videoBrush.addEventListener('input', function () {
+      v.brushRadius = Number(dom.videoBrush.value);
+    });
+
+    dom.videoUndo.addEventListener('click', undoVideo);
+    dom.videoClear.addEventListener('click', clearVideoMask);
+
+    /* ---------- transport ---------- */
+
+    function updateTimeUI() {
+      if (!v.duration || !isFinite(v.duration)) return;
+      dom.videoScrub.value = String(Math.round(1000 * v.video.currentTime / v.duration));
+      dom.videoTime.textContent = fmtTime(v.video.currentTime) + ' / ' + fmtTime(v.duration);
+    }
+
+    v.video.addEventListener('timeupdate', function () {
+      if (v.scrubbing) return;
+      updateTimeUI();
+      if (v.video.ended) dom.videoPlay.textContent = 'Play';
+    });
+    v.video.addEventListener('ended', function () {
+      dom.videoPlay.textContent = 'Play';
+    });
+
+    dom.videoPlay.addEventListener('click', function () {
+      if (!v.duration) return;
+      if (v.video.paused) {
+        var p = v.video.play();
+        if (p && p.catch) p.catch(function (err) { setStatus('Could not play video: ' + err.message, 'bad'); });
+        dom.videoPlay.textContent = 'Pause';
+      } else {
+        v.video.pause();
+        dom.videoPlay.textContent = 'Play';
+      }
+    });
+
+    dom.videoScrub.addEventListener('pointerdown', function () { v.scrubbing = true; });
+    dom.videoScrub.addEventListener('input', function () {
+      if (!v.duration) return;
+      v.scrubbing = true;
+      v.video.pause();
+      dom.videoPlay.textContent = 'Play';
+      var t = (Number(dom.videoScrub.value) / 1000) * v.duration;
+      seekTo(t).then(function () {
+        drawVideoFrame();
+        drawVideoEditor();
+        dom.videoTime.textContent = fmtTime(t) + ' / ' + fmtTime(v.duration);
+      }).catch(function (err) {
+        setStatus('Could not seek: ' + err.message, 'bad');
+      });
+    });
+    dom.videoScrub.addEventListener('change', function () { v.scrubbing = false; });
+    dom.videoScrub.addEventListener('pointerup', function () { v.scrubbing = false; });
+
+    /* ---------- clean plate (legacy helper; video path uses per-frame fill) ---------- */
+
+    function buildCleanPlate(onProgress) {
+      return new Promise(function (resolve, reject) {
+        if (!v.mask) { reject(new Error('No mask.')); return; }
+        var ww = v.ww, hh = v.hh, mask = v.mask;
+        var count = 0, minX = ww, minY = hh, maxX = -1, maxY = -1;
+        for (var p = 0; p < mask.length; p++) {
+          if (!mask[p]) continue;
+          count++;
+          var x = p % ww, y = (p / ww) | 0;
+          if (x < minX) minX = x;
+          if (x > maxX) maxX = x;
+          if (y < minY) minY = y;
+          if (y > maxY) maxY = y;
+        }
+        if (!count) { resolve(null); return; }
+
+        var xs = new Int32Array(count);
+        var ys = new Int32Array(count);
+        var t = 0;
+        for (var q = 0; q < mask.length; q++) {
+          if (!mask[q]) continue;
+          xs[t] = q % ww;
+          ys[t] = (q / ww) | 0;
+          t++;
+        }
+
+        var iw = maxX - minX + 1;
+        var ih = maxY - minY + 1;
+        var hist = new Uint32Array(count * 48);
+        var sampleCanvas = document.createElement('canvas');
+        sampleCanvas.width = ww;
+        sampleCanvas.height = hh;
+        var sctx = sampleCanvas.getContext('2d', { willReadFrequently: true });
+
+        var total = Math.min(MAX_SAMPLES, Math.max(24, Math.ceil(v.duration * SAMPLE_FPS)));
+        if (!isFinite(total) || total < 2) total = 24;
+        var idx = 0;
+        var first = null;
+
+        function next() {
+          var s = idx;
+          var end = Math.max(0, v.duration - 0.04);
+          var time = total > 1 ? (s / (total - 1)) * end : 0;
+          seekTo(time).then(function () {
+            sctx.drawImage(v.video, 0, 0, ww, hh);
+            if (s === 0) {
+              first = sctx.getImageData(0, 0, ww, hh).data;
+            } else {
+              var data = sctx.getImageData(minX, minY, iw, ih).data;
+              for (var k = 0; k < count; k++) {
+                var lx = xs[k] - minX;
+                var ly = ys[k] - minY;
+                var off = (ly * iw + lx) * 4;
+                var hb = k * 48;
+                for (var c = 0; c < 3; c++) {
+                  var bin = data[off + c] >> 4;
+                  hist[hb + c * 16 + bin]++;
+                }
+              }
+            }
+            idx++;
+            if (onProgress) onProgress(0.04 + 0.42 * (idx / total));
+            if (idx < total) setTimeout(next, 0);
+            else finish();
+          }).catch(reject);
+        }
+
+        function finish() {
+          var out = new Uint8ClampedArray(ww * hh * 4);
+          if (first) out.set(first);
+
+          for (var k2 = 0; k2 < count; k2++) {
+            var hb2 = k2 * 48;
+            for (var c2 = 0; c2 < 3; c2++) {
+              var totalCount = 0;
+              for (var b = 0; b < 16; b++) totalCount += hist[hb2 + c2 * 16 + b];
+              var cum = 0, med = 0;
+              for (var b2 = 0; b2 < 16; b2++) {
+                cum += hist[hb2 + c2 * 16 + b2];
+                if (cum * 2 >= totalCount) { med = b2; break; }
+              }
+              var off3 = ((ys[k2] * ww + xs[k2]) * 4) + c2;
+              out[off3] = med * 16 + 8;
+            }
+            out[((ys[k2] * ww + xs[k2]) * 4) + 3] = 255;
+          }
+
+          resolve({
+            data: out,
+            xs: xs,
+            ys: ys,
+            count: count,
+            minX: minX,
+            minY: minY,
+            iw: iw,
+            ih: ih
+          });
+        }
+
+        next();
+      });
+    }
+
+    /* ---------- render / record ---------- */
+
+    function fillMaskFast(src, w, h, mask) {
+      var cur = new Uint8ClampedArray(src);
+      var next = new Uint8ClampedArray(src);
+      var count = 0, minX = w, minY = h, maxX = -1, maxY = -1;
+      for (var i = 0; i < mask.length; i++) {
+        if (!mask[i]) continue;
+        count++;
+        var x0 = i % w, y0 = (i / w) | 0;
+        if (x0 < minX) minX = x0;
+        if (x0 > maxX) maxX = x0;
+        if (y0 < minY) minY = y0;
+        if (y0 > maxY) maxY = y0;
+      }
+      if (!count) return cur;
+
+      var sr = 0, sg = 0, sb = 0, sn = 0;
+      for (var s = 0; s < mask.length; s += 97) {
+        if (mask[s]) continue;
+        var so = s * 4;
+        sr += cur[so]; sg += cur[so + 1]; sb += cur[so + 2]; sn++;
+      }
+      var br = sn ? Math.round(sr / sn) : 0;
+      var bg = sn ? Math.round(sg / sn) : 0;
+      var bb = sn ? Math.round(sb / sn) : 0;
+
+      for (var p = 0; p < mask.length; p++) {
+        if (!mask[p]) continue;
+        var x = p % w, y = (p / w) | 0;
+        var r = 0, g = 0, b = 0, n = 0;
+        var neighbors = [[1, 0], [-1, 0], [0, 1], [0, -1]];
+        for (var k = 0; k < 4; k++) {
+          var nx = x + neighbors[k][0], ny = y + neighbors[k][1];
+          if (nx < 0 || ny < 0 || nx >= w || ny >= h) continue;
+          if (mask[ny * w + nx]) continue;
+          var ni = (ny * w + nx) * 4;
+          r += cur[ni]; g += cur[ni + 1]; b += cur[ni + 2]; n++;
+        }
+        if (n > 0) {
+          cur[p * 4] = Math.round(r / n);
+          cur[p * 4 + 1] = Math.round(g / n);
+          cur[p * 4 + 2] = Math.round(b / n);
+        } else {
+          cur[p * 4] = br;
+          cur[p * 4 + 1] = bg;
+          cur[p * 4 + 2] = bb;
+        }
+        cur[p * 4 + 3] = 255;
+      }
+
+      var dist = new Uint16Array(w * h);
+      for (var d = 0; d < dist.length; d++) dist[d] = mask[d] ? 65535 : 0;
+      for (var fy = 0; fy < h; fy++) {
+        for (var fx = 0; fx < w; fx++) {
+          var fi = fy * w + fx;
+          if (dist[fi] === 0) continue;
+          var best = dist[fi];
+          if (fy > 0) best = Math.min(best, dist[fi - w] + 1);
+          if (fx > 0) best = Math.min(best, dist[fi - 1] + 1);
+          dist[fi] = best;
+        }
+      }
+      for (var by = h - 1; by >= 0; by--) {
+        for (var bx = w - 1; bx >= 0; bx--) {
+          var bi = by * w + bx;
+          if (dist[bi] === 0) continue;
+          var bbest = dist[bi];
+          if (by < h - 1) bbest = Math.min(bbest, dist[bi + w] + 1);
+          if (bx < w - 1) bbest = Math.min(bbest, dist[bi + 1] + 1);
+          dist[bi] = bbest;
+        }
+      }
+      var maxDist = 0;
+      for (var mi = 0; mi < dist.length; mi++) if (dist[mi] > maxDist) maxDist = dist[mi];
+      var passes = Math.max(2, Math.min(80, maxDist + 2));
+
+      for (var it = 0; it < passes; it++) {
+        for (var p2 = 0; p2 < mask.length; p2++) {
+          if (!mask[p2]) continue;
+          var x2 = p2 % w, y2 = (p2 / w) | 0;
+          var r2 = 0, g2 = 0, b2 = 0, n2 = 0;
+          for (var k2 = 0; k2 < 8; k2++) {
+            var dx = [1, -1, 0, 0, 1, -1, 1, -1][k2];
+            var dy = [0, 0, 1, -1, 1, -1, -1, 1][k2];
+            var nx2 = x2 + dx, ny2 = y2 + dy;
+            if (nx2 < 0 || ny2 < 0 || nx2 >= w || ny2 >= h) continue;
+            var ni2 = (ny2 * w + nx2) * 4;
+            r2 += cur[ni2]; g2 += cur[ni2 + 1]; b2 += cur[ni2 + 2]; n2++;
+          }
+          if (n2 > 0) {
+            next[p2 * 4] = Math.round(r2 / n2);
+            next[p2 * 4 + 1] = Math.round(g2 / n2);
+            next[p2 * 4 + 2] = Math.round(b2 / n2);
+          } else {
+            next[p2 * 4] = br;
+            next[p2 * 4 + 1] = bg;
+            next[p2 * 4 + 2] = bb;
+          }
+          next[p2 * 4 + 3] = 255;
+        }
+        var tmp = cur; cur = next; next = tmp;
+      }
+      return cur;
+    }
+
+    function drawCurrentFrame(octx) {
+      var ww = v.ww, hh = v.hh;
+      octx.drawImage(v.video, 0, 0, ww, hh);
+      var img = octx.getImageData(0, 0, ww, hh);
+      var filled = fillMaskFast(img.data, ww, hh, v.mask);
+      img.data.set(filled);
+      octx.putImageData(img, 0, 0);
+    }
+
+    function renderVideo(onProgress) {
+      return new Promise(function (resolve, reject) {
+        var ww = v.ww, hh = v.hh;
+        var out = document.createElement('canvas');
+        out.width = ww;
+        out.height = hh;
+        var octx = out.getContext('2d');
+
+        if (!out.captureStream) {
+          reject(new Error('This browser does not support canvas video capture.'));
+          return;
+        }
+
+        var canvasStream = out.captureStream(30);
+        var audioTracks = [];
+        try {
+          if (v.video.captureStream) {
+            var vs = v.video.captureStream();
+            audioTracks = vs.getAudioTracks() || [];
+          }
+        } catch (err) {}
+
+        var stream = new MediaStream(canvasStream.getVideoTracks().concat(audioTracks));
+        var mime = '';
+        var candidates = [
+          'video/webm;codecs=vp9,opus',
+          'video/webm;codecs=vp8,opus',
+          'video/webm'
+        ];
+        for (var i = 0; i < candidates.length; i++) {
+          if (window.MediaRecorder && MediaRecorder.isTypeSupported(candidates[i])) {
+            mime = candidates[i];
+            break;
+          }
+        }
+        if (!mime) {
+          reject(new Error('Video recording is not supported in this browser.'));
+          return;
+        }
+
+        var recorder = new MediaRecorder(stream, {
+          mimeType: mime,
+          videoBitsPerSecond: 4000000
+        });
+        var chunks = [];
+        var finished = false;
+
+        recorder.ondataavailable = function (e) {
+          if (e.data && e.data.size) chunks.push(e.data);
+        };
+
+        recorder.onstop = function () {
+          var blob = new Blob(chunks, { type: recorder.mimeType || mime });
+          v.outputBlob = blob;
+          v.resultCanvas = out;
+          drawVideoResult();
+          dom.videoResultHint.textContent = ww + '×' + hh;
+          dom.videoDownload.disabled = false;
+          resolve(blob);
+        };
+
+        recorder.onerror = function (e) {
+          reject(e.error || new Error('Video recording failed.'));
+        };
+
+        function finishRecording() {
+          if (finished) return;
+          finished = true;
+          drawCurrentFrame(octx);
+          setTimeout(function () {
+            try { recorder.stop(); } catch (err) {}
+          }, 200);
+        }
+
+        v.video.addEventListener('ended', finishRecording, { once: true });
+
+        function drawLoop() {
+          if (v.video.ended) { finishRecording(); return; }
+          drawCurrentFrame(octx);
+          if (onProgress) {
+            onProgress(Math.min(1, (v.video.currentTime || 0) / (v.duration || 1)));
+          }
+          if (v.video.requestVideoFrameCallback) {
+            v.video.requestVideoFrameCallback(drawLoop);
+          } else {
+            requestAnimationFrame(drawLoop);
+          }
+        }
+
+        v.video.pause();
+        seekTo(0).then(function () {
+          recorder.start(500);
+          v.video.play().then(function () {
+            if (v.video.requestVideoFrameCallback) {
+              v.video.requestVideoFrameCallback(drawLoop);
+            } else {
+              drawLoop();
+            }
+          }).catch(reject);
+        }).catch(reject);
+      });
+    }
+
+    /* ---------- actions ---------- */
+
+    function processVideo() {
+      if (v.processing) return;
+
+      if (!countMask()) {
+        setStatus('Mark the watermark first — use Box or Brush.', 'bad');
+        return;
+      }
+
+      setBusy(true);
+      dom.videoProgressWrap.hidden = false;
+      dom.videoProgress.value = 0;
+      setStatus('Rendering video…');
+      var t0 = performance.now();
+      return renderVideo(function (p) {
+        dom.videoProgress.value = 45 + Math.round(p * 55);
+      }).then(function () {
+        setStatus('Done in ' + ((performance.now() - t0) / 1000).toFixed(1) + 's — download the WebM.', 'ok');
+      }).catch(function (err) {
+        console.error(err);
+        setStatus('Video failed: ' + err.message, 'bad');
+      }).then(function () {
+        dom.videoProgressWrap.hidden = true;
+        setBusy(false);
+      });
+    }
+
+    dom.videoProcess.addEventListener('click', processVideo);
+
+    dom.videoDownload.addEventListener('click', function () {
+      if (!v.outputBlob) return;
+      var url = URL.createObjectURL(v.outputBlob);
+      var a = document.createElement('a');
+      var isMp4 = v.outputBlob.type && v.outputBlob.type.indexOf('mp4') !== -1;
+      a.download = v.baseName + '-cleaned.' + (isMp4 ? 'mp4' : 'webm');
+      a.href = url;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      setTimeout(function () { URL.revokeObjectURL(url); }, 10000);
+    });
+
+    window.__wmLoadVideo = loadVideo;
+
+    var videoResizeTimer = 0;
+    window.addEventListener('resize', function () {
+      clearTimeout(videoResizeTimer);
+      videoResizeTimer = setTimeout(layoutVideo, 120);
+    });
+    document.addEventListener('visibilitychange', function () {
+      if (!document.hidden) layoutVideo();
+    });
   })();
 </script>
 </body>
